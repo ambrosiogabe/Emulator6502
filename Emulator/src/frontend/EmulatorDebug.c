@@ -28,7 +28,8 @@ static uint32 mmapByteIndex = 0;
 static int addressToSeek = 0;
 static bool shouldSeekAddress = false;
 
-emu_texutreUtils_Texture gpuTexture = { 0 };
+emu_texutreUtils_Texture patternTable0Texture = { 0 };
+emu_texutreUtils_Texture patternTable1Texture = { 0 };
 
 void emu_EmulatorDebug_tick(emu_app* app)
 {
@@ -44,25 +45,12 @@ void emu_EmulatorDebug_tick(emu_app* app)
 	}
 }
 
-void emu_EmulatorDebug_generateDebugTextures(emu_app* app, emu_virtualMachine* vm)
+static void loadPixelsFromPatternTable(emu_virtualMachine* vm, emu_textureUtils_opts options, uint32* globalPixels, emu_PatternTable_ table)
 {
-	if (!gpuTexture.texture)
-	{
-		SDL_ReleaseGPUTexture(app->sdl->gpuDevice, gpuTexture.texture);
-	}
-
-	emu_textureUtils_opts options = {
-	.width = 16 * 8,
-	.height = 16 * 8,
-	};
-
-	SDL_Surface* surface = SDL_CreateSurface(options.width, options.height, SDL_PIXELFORMAT_ABGR8888);
-	uint32* globalPixels = surface->pixels;
-
 	// Render tiles to our surface to display in ImGui
 	for (int tileIndex = 0; tileIndex <= 0xFF; tileIndex++)
 	{
-		emu_Tile tile = emu_chip_ppuLoadTile(vm, (uint8)tileIndex);
+		emu_Tile tile = emu_chip_ppuLoadTile(vm, (uint8)tileIndex, table);
 		uint8 tileY = (uint8)(tileIndex / 16);
 		uint8 tileX = (uint8)(tileIndex % 16);
 
@@ -77,10 +65,53 @@ void emu_EmulatorDebug_generateDebugTextures(emu_app* app, emu_virtualMachine* v
 			}
 		}
 	}
+}
 
-	options.pixels = surface->pixels;
-	gpuTexture = emu_textureUtils_createTexture(app, options);
-	SDL_DestroySurface(surface);
+void emu_EmulatorDebug_generateDebugTextures(emu_app* app, emu_virtualMachine* vm)
+{
+	if (patternTable0Texture.texture)
+	{
+		SDL_ReleaseGPUTexture(app->sdl->gpuDevice, patternTable0Texture.texture);
+	}
+
+	if (patternTable1Texture.texture)
+	{
+		SDL_ReleaseGPUTexture(app->sdl->gpuDevice, patternTable1Texture.texture);
+	}
+
+	// Load PPU Table 0
+	{
+		emu_textureUtils_opts options = {
+			.width = 16 * 8,
+			.height = 16 * 8,
+		};
+
+		SDL_Surface* surface = SDL_CreateSurface(options.width, options.height, SDL_PIXELFORMAT_ABGR8888);
+		uint32* globalPixels = surface->pixels;
+
+		loadPixelsFromPatternTable(vm, options, globalPixels, emu_PatternTable_0);
+
+		options.pixels = surface->pixels;
+		patternTable0Texture = emu_textureUtils_createTexture(app, options);
+		SDL_DestroySurface(surface);
+	}
+
+	// Load PPU Table 1
+	{
+		emu_textureUtils_opts options = {
+			.width = 16 * 8,
+			.height = 16 * 8,
+		};
+
+		SDL_Surface* surface = SDL_CreateSurface(options.width, options.height, SDL_PIXELFORMAT_ABGR8888);
+		uint32* globalPixels = surface->pixels;
+
+		loadPixelsFromPatternTable(vm, options, globalPixels, emu_PatternTable_1);
+
+		options.pixels = surface->pixels;
+		patternTable1Texture = emu_textureUtils_createTexture(app, options);
+		SDL_DestroySurface(surface);
+	}
 }
 
 void emu_EmulatorDebug_beginDebugging(emu_app* app)
@@ -531,8 +562,8 @@ static void ppuMemoryViewer(emu_app* app)
 		ImDrawList* draw_list = ImGui_GetWindowDrawList();
 		float scale = 5.0f;
 		ImVec2 size = (ImVec2){
-			.x = (float)gpuTexture.width * scale,
-			.y = (float)gpuTexture.height * scale
+			.x = (float)patternTable0Texture.width * scale,
+			.y = (float)patternTable0Texture.height * scale
 		};
 
 		ImVec2 p_min = ImGui_GetCursorScreenPos();
@@ -544,7 +575,7 @@ static void ppuMemoryViewer(emu_app* app)
 		ImGui_Dummy(size);
 
 		ImDrawList_AddCallback(draw_list, ImGui_GetPlatformIO()->DrawCallback_SetSamplerNearest);
-		ImDrawList_AddImage(draw_list, (ImTextureRef) { ._TexData = NULL, ._TexID = (ImTextureID)(intptr_t)gpuTexture.texture }, p_min, p_max);
+		ImDrawList_AddImage(draw_list, (ImTextureRef) { ._TexData = NULL, ._TexID = (ImTextureID)(intptr_t)patternTable0Texture.texture }, p_min, p_max);
 
 		ImGui_TableSetColumnIndex(1);
 
@@ -557,7 +588,7 @@ static void ppuMemoryViewer(emu_app* app)
 		ImGui_Dummy(size);
 
 		ImDrawList_AddCallback(draw_list, ImGui_GetPlatformIO()->DrawCallback_SetSamplerNearest);
-		ImDrawList_AddImage(draw_list, (ImTextureRef) { ._TexData = NULL, ._TexID = (ImTextureID)(intptr_t)gpuTexture.texture }, p_min, p_max);
+		ImDrawList_AddImage(draw_list, (ImTextureRef) { ._TexData = NULL, ._TexID = (ImTextureID)(intptr_t)patternTable1Texture.texture }, p_min, p_max);
 
 		ImGui_TableNextRow();
 		ImGui_TableSetColumnIndex(0);

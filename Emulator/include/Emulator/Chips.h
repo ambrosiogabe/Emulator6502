@@ -132,6 +132,12 @@ typedef struct emu_Tile
 	uint8 pixels[8][8];
 } emu_Tile;
 
+typedef enum emu_PatternTable_
+{
+	emu_PatternTable_0,
+	emu_PatternTable_1,
+} emu_PatternTable_;
+
 void emu_chip_setReadWrite(emu_virtualMachine* vm, emu_RW readWrite);
 void emu_chip_cycle(emu_app* app, emu_virtualMachine* vm);
 
@@ -140,7 +146,7 @@ void emu_chip_cpuWriteToDataBus(emu_virtualMachine* vm, uint8 data);
 uint8 emu_chip_cpuReadDataBus(emu_virtualMachine* vm);
 
 void emu_chip_ppuLoadPatternTables(emu_virtualMachine* vm, uint8* chrRom, size_t chrRomSize);
-emu_Tile emu_chip_ppuLoadTile(emu_virtualMachine* vm, uint8 tile);
+emu_Tile emu_chip_ppuLoadTile(emu_virtualMachine* vm, uint8 tile, emu_PatternTable_ patternTable);
 uint32 emu_chip_ppuPaletteColorToU32(uint8 paletteColor);
 
 #endif
