@@ -72,11 +72,13 @@ void emu_EmulatorDebug_generateDebugTextures(emu_app* app, emu_virtualMachine* v
 	if (patternTable0Texture.texture)
 	{
 		SDL_ReleaseGPUTexture(app->sdl->gpuDevice, patternTable0Texture.texture);
+		patternTable0Texture.texture = NULL;
 	}
 
 	if (patternTable1Texture.texture)
 	{
 		SDL_ReleaseGPUTexture(app->sdl->gpuDevice, patternTable1Texture.texture);
+		patternTable1Texture.texture = NULL;
 	}
 
 	// Load PPU Table 0
@@ -575,7 +577,10 @@ static void ppuMemoryViewer(emu_app* app)
 		ImGui_Dummy(size);
 
 		ImDrawList_AddCallback(draw_list, ImGui_GetPlatformIO()->DrawCallback_SetSamplerNearest);
-		ImDrawList_AddImage(draw_list, (ImTextureRef) { ._TexData = NULL, ._TexID = (ImTextureID)(intptr_t)patternTable0Texture.texture }, p_min, p_max);
+		if (patternTable0Texture.texture)
+		{
+			ImDrawList_AddImage(draw_list, (ImTextureRef) { ._TexData = NULL, ._TexID = (ImTextureID)(intptr_t)patternTable0Texture.texture }, p_min, p_max);
+		}
 
 		ImGui_TableSetColumnIndex(1);
 
@@ -588,7 +593,10 @@ static void ppuMemoryViewer(emu_app* app)
 		ImGui_Dummy(size);
 
 		ImDrawList_AddCallback(draw_list, ImGui_GetPlatformIO()->DrawCallback_SetSamplerNearest);
-		ImDrawList_AddImage(draw_list, (ImTextureRef) { ._TexData = NULL, ._TexID = (ImTextureID)(intptr_t)patternTable1Texture.texture }, p_min, p_max);
+		if (patternTable1Texture.texture)
+		{
+			ImDrawList_AddImage(draw_list, (ImTextureRef) { ._TexData = NULL, ._TexID = (ImTextureID)(intptr_t)patternTable1Texture.texture }, p_min, p_max);
+		}
 
 		ImGui_TableNextRow();
 		ImGui_TableSetColumnIndex(0);

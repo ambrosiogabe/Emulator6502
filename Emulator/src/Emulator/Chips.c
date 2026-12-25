@@ -32,6 +32,17 @@ static emu_RW binaryToRw(uint8 value)
 		: emu_RW_Read;
 }
 
+
+static void warnOnceReadWrite(emu_Chips chip)
+{
+	static bool warned[emu_Chips_Length] = { 0 };
+	if (!warned[chip])
+	{
+		g_logger_warning("Cannot handle setting read write to chip: '%s'", emu_Chips_Strings[chip]);
+		warned[chip] = true;
+	}
+}
+
 void emu_chip_setReadWrite(emu_virtualMachine* vm, emu_RW readWrite)
 {
 	vm->cpuChip.writePins.readWrite = rwToBinary(readWrite);
@@ -42,7 +53,7 @@ void emu_chip_setReadWrite(emu_virtualMachine* vm, emu_RW readWrite)
 	case emu_Chips_CartridgeSram:
 	case emu_Chips_ChrRom:
 	case emu_Chips_Cpu:
-		g_logger_warning("Cannot handle setting read write to chip: '%s'", emu_Chips_Strings[vm->chipEnable]);
+		warnOnceReadWrite(vm->chipEnable);
 		break;
 	case emu_Chips_PrgRom:
 		vm->cartridge.pins.cpuReadWrite = rwToBinary(readWrite);
@@ -59,6 +70,26 @@ void emu_chip_setReadWrite(emu_virtualMachine* vm, emu_RW readWrite)
 	}
 }
 
+static void warnOnceRead(emu_Chips chip)
+{
+	static bool warned[emu_Chips_Length] = { 0 };
+	if (!warned[chip])
+	{
+		g_logger_warning("Cannot handle reading from chip: '%s'", emu_Chips_Strings[chip]);
+		warned[chip] = true;
+	}
+}
+
+static void warnOnceWriteChip(emu_Chips chip)
+{
+	static bool warned[emu_Chips_Length] = { 0 };
+	if (!warned[chip])
+	{
+		g_logger_warning("Cannot handle writing to chip: '%s'", emu_Chips_Strings[chip]);
+		warned[chip] = true;
+	}
+}
+
 void emu_chip_cycle(emu_app* app, emu_virtualMachine* vm)
 {
 	if (binaryToRw(vm->cpuChip.writePins.readWrite) == emu_RW_Read)
@@ -70,7 +101,7 @@ void emu_chip_cycle(emu_app* app, emu_virtualMachine* vm)
 		case emu_Chips_CartridgeSram:
 		case emu_Chips_ChrRom:
 		case emu_Chips_Cpu:
-			g_logger_warning("Cannot handle reading from chip: '%s'", emu_Chips_Strings[vm->chipEnable]);
+			warnOnceRead(vm->chipEnable);
 			break;
 		case emu_Chips_PrgRom:
 			// TODO: Add support for mappers
@@ -98,10 +129,10 @@ void emu_chip_cycle(emu_app* app, emu_virtualMachine* vm)
 		case emu_Chips_CartridgeSram:
 		case emu_Chips_ChrRom:
 		case emu_Chips_Cpu:
-			g_logger_warning("Cannot handle writing to chip: '%s'", emu_Chips_Strings[vm->chipEnable]);
+			warnOnceWriteChip(vm->chipEnable);
 			break;
 		case emu_Chips_PrgRom:
-			g_logger_warning("Illegal. Cannot write to ROM chip: '%s'", emu_Chips_Strings[vm->chipEnable]);
+			g_logger_error("Illegal. Cannot write to ROM chip: '%s'", emu_Chips_Strings[vm->chipEnable]);
 			emu_ConsoleOutput_error("Illegal. Cannot write to PRG ROM.");
 			break;
 		case emu_Chips_Ppu:
@@ -111,7 +142,7 @@ void emu_chip_cycle(emu_app* app, emu_virtualMachine* vm)
 			vm->staticRam.ram[vm->staticRam.pins.addressBus] = vm->staticRam.pins.dataBus;
 			break;
 		case emu_Chips_Null:
-			g_logger_warning("Trying to write to null chip data bus");
+			g_logger_error("Trying to write to null chip data bus");
 			break;
 		}
 	}
@@ -154,6 +185,17 @@ void emu_chip_cpuWriteAddress(emu_virtualMachine* vm, uint16 address)
 	}
 }
 
+static void warnOnceWrite(emu_Chips chip)
+{
+	static bool warned[emu_Chips_Length] = { 0 };
+	if (!warned[chip])
+	{
+		g_logger_warning("Cannot write to data bus for chip: '%s'", emu_Chips_Strings[chip]);
+		warned[chip] = true;
+	}
+}
+
+
 void emu_chip_cpuWriteToDataBus(emu_virtualMachine* vm, uint8 data)
 {
 	vm->cpuChip.readWritePins.dataBus = data;
@@ -166,7 +208,7 @@ void emu_chip_cpuWriteToDataBus(emu_virtualMachine* vm, uint8 data)
 	case emu_Chips_ChrRom:
 	case emu_Chips_Cpu:
 	case emu_Chips_PrgRom:
-		g_logger_warning("Cannot write to data bus for chip: '%s'", emu_Chips_Strings[vm->chipEnable]);
+		warnOnceWrite(vm->chipEnable);
 		break;
 	case emu_Chips_Ppu:
 		vm->ppuChip.pins.dataBus = data;
