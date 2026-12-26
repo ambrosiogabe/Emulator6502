@@ -14,36 +14,33 @@
 
 #include <conio.h>
 #include <stdio.h>
-#include <time.h>
 
 #include <stb/stb_ds.h>
 #include <cyaml.h>
 
-#include <Windows.h>
-#include <mmsystem.h>
-#pragma comment(lib, "winmm.lib")
+typedef struct
+{
+	SDL_Mutex* mutex;
+	SDL_Condition* condition;
 
-#define BEGIN_CRITICAL_SECTION(lock) {\
-DWORD waitResult_##lock = WaitForSingleObject(lock, INFINITE);\
-if (waitResult_##lock == WAIT_OBJECT_0) {
+	SDL_AtomicInt cpuThreadBreakFlag;
+	SDL_AtomicInt shouldStepOverFlag;
+	SDL_AtomicInt shouldCpuEmulate;
+} SharedState;
 
-#define END_CRITICAL_SECTION(lock)\
-ReleaseMutex(lock);\
-}}\
+static SharedState sharedState = { 0 };
 
-#define NS_TO_MS(nanoseconds) (nanoseconds / 1'000'000LL)
-#define MS_TO_NS(milliseconds) (milliseconds * 1'000'000LL)
+static inline void setAtomicBool(SDL_AtomicInt* flag, bool value)
+{
+	SDL_SetAtomicInt(flag, value ? 1 : 0);
+}
 
-static HANDLE cpuThreadBreakFlagLock;
-static bool cpuThreadBreakFlag = false;
-static HANDLE shouldStepOverFlagLock;
-static bool shouldStepOverFlag = false;
+static inline bool getAtomicBool(SDL_AtomicInt* flag)
+{
+	return SDL_GetAtomicInt(flag) != 0;
+}
 
-static CRITICAL_SECTION shouldCpuEmulateCriticalSection;
-static CONDITION_VARIABLE shouldCpuEmulateCondition;
-static bool shouldCpuEmulate = false;
-
-static HANDLE cpuThread;
+static SDL_Thread* sdlCpuThread;
 
 static void saveAppMetadata(const char* lastLoadedProject);
 static void loadAppMetadata(emu_app* app);
@@ -52,78 +49,39 @@ static void freeAppData(emu_app_data* metadata);
 static bool isAppPaused = false;
 static const char* appLoadedProjectFile = "./appMetadata.yml";
 
-// Helper to get current time in nanoseconds
-static int64 getTimeNanoseconds()
-{
-	LARGE_INTEGER freq, counter;
-	QueryPerformanceFrequency(&freq);
-	QueryPerformanceCounter(&counter);
-	return (counter.QuadPart * 1000000000LL) / freq.QuadPart; // nanoseconds
-}
-
-static void preciseSleepFor(int64 numNanoseconds)
-{
-	int64 nowNs = getTimeNanoseconds();
-	int64 timeToSleepTil = nowNs + numNanoseconds;
-	while (timeToSleepTil - nowNs > 0)
-	{
-		nowNs = getTimeNanoseconds();
-		int64 remainderNs = timeToSleepTil - nowNs;
-
-		if (nowNs <= 0)
-		{
-			break;
-		}
-
-		// If more than 3ms left, sleep for (remainder - 2ms) to avoid overshooting
-		if (NS_TO_MS(remainderNs) > 3)
-		{
-
-			Sleep((DWORD)(NS_TO_MS(remainderNs) - 2));
-		}
-		else
-		{
-			// Spin-lock for the final few milliseconds/microseconds
-			_mm_pause(); // Hints to the CPU that we are in a spin-wait loop
-		}
-	}
-}
-
 static void flushScanf()
 {
 	char c;
 	while ((c = (char)getchar()) != '\n' && c != EOF);
 }
 
-
-static DWORD emulatorCpuThread(LPVOID lpParam)
+static int sdlEmulatorCpuThread(void* data)
 {
-	// Tell windows to give us 1ms sleep latency
-	timeBeginPeriod(1);
-
 	bool isBreakFlagEnabled = false;
 
-	EnterCriticalSection(&shouldCpuEmulateCriticalSection);
-
-	int64 frameStart = getTimeNanoseconds();
-	emu_app* app = (emu_app*)lpParam;
+	int64 frameStart = SDL_GetTicksNS();
+	emu_app* app = (emu_app*)data;
 	emu_vmError error = emu_vmError_None;
+	SDL_LockMutex(sharedState.mutex);
 	while (error == emu_vmError_None || error == emu_vmError_Nop || error == emu_vmError_Break)
 	{
 		bool sleepTilFrameEnd = false;
-		BEGIN_CRITICAL_SECTION(shouldStepOverFlagLock);
-		BEGIN_CRITICAL_SECTION(cpuThreadBreakFlagLock);
 
 		error = emu_vmError_None;
-		isBreakFlagEnabled = cpuThreadBreakFlag;
-		if (shouldStepOverFlag || !cpuThreadBreakFlag)
+		isBreakFlagEnabled = getAtomicBool(&sharedState.cpuThreadBreakFlag);
+
+		SDL_UnlockMutex(sharedState.mutex);
+
+		// Do heavy thread-safe work while mutex is unlocked
+		if (getAtomicBool(&sharedState.shouldStepOverFlag) || !getAtomicBool(&sharedState.cpuThreadBreakFlag))
 		{
 			error = emu_vm_tick(app, app->vm);
-			shouldStepOverFlag = false;
+
+			setAtomicBool(&sharedState.shouldStepOverFlag, false);
 
 			if (error == emu_vmError_Break)
 			{
-				cpuThreadBreakFlag = true;
+				setAtomicBool(&sharedState.cpuThreadBreakFlag, true);
 			}
 
 			if (error == emu_vmError_Vblank)
@@ -132,16 +90,15 @@ static DWORD emulatorCpuThread(LPVOID lpParam)
 			}
 		}
 
-		END_CRITICAL_SECTION(cpuThreadBreakFlagLock);
-		END_CRITICAL_SECTION(shouldStepOverFlagLock);
+		SDL_LockMutex(sharedState.mutex);
 
 		if (sleepTilFrameEnd)
 		{
-			int64 timeNow = getTimeNanoseconds();
+			int64 timeNow = SDL_GetTicksNS();
 			int64 remainingFrameTime = (frameStart + emu_vm_getFrameTimeNs()) - timeNow;
 			if (remainingFrameTime < emu_vm_getFrameTimeNs())
 			{
-				preciseSleepFor(remainingFrameTime);
+				SDL_DelayPrecise(remainingFrameTime);
 			}
 			else
 			{
@@ -152,6 +109,7 @@ static DWORD emulatorCpuThread(LPVOID lpParam)
 
 				frameStart = emu_vm_getFrameTimeNs();
 			}
+
 			// Set frame start to exactly the start of the last frame plus the frame time
 			// This will hopefully keep us on track even if we sleep for an imprecise amount of time
 			frameStart += emu_vm_getFrameTimeNs();
@@ -159,49 +117,51 @@ static DWORD emulatorCpuThread(LPVOID lpParam)
 		}
 
 		// If the break flag is enabled, we can sleep for 100ms every loop just to make sure we don't spin tons of cycles waiting for it to change
-		if (isBreakFlagEnabled || !shouldCpuEmulate)
+		if (isBreakFlagEnabled || !getAtomicBool(&sharedState.shouldCpuEmulate))
 		{
 			// This puts the thread to sleep efficiently.
 			// It atomically releases the lock and waits. 
 			// When woken up, it automatically re-acquires the lock.
-			SleepConditionVariableCS(&shouldCpuEmulateCondition, &shouldCpuEmulateCriticalSection, INFINITE);
+			SDL_WaitCondition(sharedState.condition, sharedState.mutex);
 		}
 
-		if (!shouldCpuEmulate)
+		if (!getAtomicBool(&sharedState.shouldCpuEmulate))
 		{
 			error = emu_vmError_ExitProgram;
 		}
 	}
 
-	LeaveCriticalSection(&shouldCpuEmulateCriticalSection);
+	SDL_UnlockMutex(sharedState.mutex);
 
-	timeEndPeriod(1);
+	g_logger_info("6502 CPU thread closing successfully and returning 0.");
 	return 0;
 }
 
 static void stopAndCleanUpCpuThread()
 {
-	if (cpuThread)
+	if (sdlCpuThread)
 	{
+		// Clean up thread resources
 		emu_app_debugBreak();
-		EnterCriticalSection(&shouldCpuEmulateCriticalSection);
-		shouldCpuEmulate = false;
-		LeaveCriticalSection(&shouldCpuEmulateCriticalSection);
+		setAtomicBool(&sharedState.shouldCpuEmulate, false);
 
 		// Wake up one thread waiting on this condition variable
-		WakeConditionVariable(&shouldCpuEmulateCondition);
+		SDL_LockMutex(sharedState.mutex);
+		SDL_SignalCondition(sharedState.condition);
+		SDL_UnlockMutex(sharedState.mutex);
 
-		WaitForSingleObject(cpuThread, INFINITE);
+		int threadReturnValue;
+		SDL_WaitThread(sdlCpuThread, &threadReturnValue);
+		if (threadReturnValue != 0)
+		{
+			g_logger_error("Thread exited with non-zero exit code.");
+		}
 
-		// Clean up thread resources
-		CloseHandle(cpuThread);
-		DeleteCriticalSection(&shouldCpuEmulateCriticalSection);
-		CloseHandle(shouldStepOverFlagLock);
-		CloseHandle(cpuThreadBreakFlagLock);
-		cpuThread = NULL;
-		shouldCpuEmulateCriticalSection = (CRITICAL_SECTION){ 0 };
-		shouldStepOverFlagLock = NULL;
-		cpuThreadBreakFlagLock = NULL;
+		SDL_DestroyCondition(sharedState.condition);
+		SDL_DestroyMutex(sharedState.mutex);
+		
+		sharedState = (SharedState){ 0 };
+		sdlCpuThread = NULL;
 	}
 }
 
@@ -323,23 +283,20 @@ void emu_app_loadProgram(emu_app* app)
 	emu_EmulatorDebug_beginDebugging(app);
 
 	// Only begin emulating if we're not already debugging
-	if (!cpuThread)
+	if (!sdlCpuThread)
 	{
-		// Initialize state, for now we'll initialize with the program already on break
-		// until we add proper breakpoint support
-		shouldStepOverFlag = false;
-		cpuThreadBreakFlag = false;
-		shouldCpuEmulate = true;
+		// Initialize shared state
+		sharedState = (SharedState){
+			.mutex = SDL_CreateMutex(),
+			.condition = SDL_CreateCondition(),
 
-		// Create the locks for our thread
-		shouldStepOverFlagLock = CreateMutexA(NULL, FALSE, NULL);
-		cpuThreadBreakFlagLock = CreateMutexA(NULL, FALSE, NULL);
-
-		InitializeCriticalSection(&shouldCpuEmulateCriticalSection);
-		InitializeConditionVariable(&shouldCpuEmulateCondition);
+			.cpuThreadBreakFlag = { 0 },
+			.shouldCpuEmulate = { 1 },
+			.shouldStepOverFlag = { 0 },
+		};
 
 		// Create thread for cpu to run on
-		cpuThread = CreateThread(NULL, 0, emulatorCpuThread, app, 0, NULL);
+		sdlCpuThread = SDL_CreateThread(sdlEmulatorCpuThread, "CPU_Thread", app);
 	}
 	else
 	{
@@ -391,27 +348,27 @@ void emu_app_resumeApp()
 
 void emu_app_debugBreak()
 {
-	BEGIN_CRITICAL_SECTION(cpuThreadBreakFlagLock);
-	cpuThreadBreakFlag = true;
-	END_CRITICAL_SECTION(cpuThreadBreakFlagLock);
+	setAtomicBool(&sharedState.cpuThreadBreakFlag, true);
 }
 
 void emu_app_debugStepOver()
 {
-	BEGIN_CRITICAL_SECTION(shouldStepOverFlagLock);
-	shouldStepOverFlag = true;
-	END_CRITICAL_SECTION(shouldStepOverFlagLock);
+	setAtomicBool(&sharedState.shouldStepOverFlag, true);
 
-	WakeConditionVariable(&shouldCpuEmulateCondition);
+	// Even with atomics, locking briefly here prevents lost wakeups
+	SDL_LockMutex(sharedState.mutex);
+	SDL_SignalCondition(sharedState.condition);
+	SDL_UnlockMutex(sharedState.mutex);
 }
 
 void emu_app_debugContinue()
 {
-	BEGIN_CRITICAL_SECTION(cpuThreadBreakFlagLock);
-	cpuThreadBreakFlag = false;
-	END_CRITICAL_SECTION(cpuThreadBreakFlagLock);
+	setAtomicBool(&sharedState.cpuThreadBreakFlag, false);
 
-	WakeConditionVariable(&shouldCpuEmulateCondition);
+	// Even with atomics, locking briefly here prevents lost wakeups
+	SDL_LockMutex(sharedState.mutex);
+	SDL_SignalCondition(sharedState.condition);
+	SDL_UnlockMutex(sharedState.mutex);
 }
 
 SDL_AppResult emu_app_handleEvent(emu_app* app, SDL_Event* event)
